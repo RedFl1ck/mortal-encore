@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="theme-color" content="#0e131a">
+	<title>Mortal Encore</title>
+	<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+<link rel="manifest" href="index.manifest.json">
+
+	<style>
+		body { margin: 0; overflow: hidden; background: #0e131a; color: #f1d88c; touch-action: none; }
+		canvas { display: block; outline: none; }
+		main { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center;
+			gap: 1rem; padding: 1.5rem; text-align: center; font: 16px/1.5 system-ui, sans-serif; }
+		img { width: min(28vw, 120px); image-rendering: pixelated; }
+		h1 { margin: 0; font: bold 1.55rem Georgia, serif; letter-spacing: .07em; }
+		progress { accent-color: #f1d88c; width: min(60vw, 260px); height: .7rem; }
+		output { color: #e0e0da; max-width: 30em; }
+	</style>
+</head>
+<body>
+	<canvas id="canvas" tabindex="0"></canvas>
+	<main id="status">
+		<img src="index.icon.png" alt="">
+		<h1>Mortal Encore</h1>
+		<progress id="progress" max="1" aria-labelledby="message"></progress>
+		<output id="message"></output>
+		<noscript>Enable JavaScript to play. Включите JavaScript для запуска игры.</noscript>
+	</main>
+	<script src="index.js"></script>
+	<script>
+		const russian = navigator.language.startsWith("ru");
+		document.documentElement.lang = russian ? "ru" : "en";
+		const message = document.getElementById("message");
+		const progress = document.getElementById("progress");
+		message.textContent = russian ? "Загрузка игры…" : "Loading game…";
+
+		// current и total — загруженный и ожидаемый объём в байтах.
+		function showProgress(current, total) {
+			if (total > 0) {
+				progress.value = current / total;
+			}
+		}
+
+		// На Pages только активный service worker добавляет заголовки изоляции для потоков.
+		async function startGame() {
+			const engine = new Engine({"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":27854368,"index.wasm":38820072},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"});
+			if (!window.crossOriginIsolated && "serviceWorker" in navigator && !navigator.serviceWorker.controller) {
+				await engine.installServiceWorker();
+				await navigator.serviceWorker.ready;
+				location.replace("index.html");
+				return;
+			}
+			const missing = Engine.getMissingFeatures({threads: true});
+			if (missing.length) {
+				throw new Error(missing.join(", "));
+			}
+			await engine.startGame({onProgress: showProgress});
+			document.getElementById("status").remove();
+		}
+
+		// Показывает способ повторить запуск, сохраняя причину error в консоли браузера.
+		function showFailure(error) {
+			console.error(error);
+			progress.hidden = true;
+			message.textContent = russian
+				? "Игра не загрузилась. Проверьте подключение и откройте игру в отдельной вкладке браузера с поддержкой WebGL 2 и потоков."
+				: "Could not load the game. Check your connection and open the game in its own tab in a browser with WebGL 2 and thread support.";
+		}
+
+		startGame().catch(showFailure);
+	</script>
+</body>
+</html>
+
