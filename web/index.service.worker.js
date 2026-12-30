@@ -4,7 +4,7 @@
 // Incrementing CACHE_VERSION will kick off the install event and force
 // previously cached resources to be updated from the network.
 /** @type {string} */
-const CACHE_VERSION = '1798568352|2193923';
+const CACHE_VERSION = '1798641178|3045992';
 /** @type {string} */
 const CACHE_PREFIX = 'Mortal Encore-sw-cache-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
