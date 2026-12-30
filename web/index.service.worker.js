@@ -4,7 +4,7 @@
 // Incrementing CACHE_VERSION will kick off the install event and force
 // previously cached resources to be updated from the network.
 /** @type {string} */
-const CACHE_VERSION = '1798641178|3045992';
+const CACHE_VERSION = '1798660193|2850125';
 /** @type {string} */
 const CACHE_PREFIX = 'Mortal Encore-sw-cache-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
@@ -19,16 +19,17 @@ const CACHED_FILES = ["index.html","index.js","index.offline.html","index.icon.p
 /** @type {string[]} */
 const CACHEABLE_FILES = ["index.wasm","index.pck"];
 const FULL_CACHE = CACHED_FILES.concat(CACHEABLE_FILES);
+const INTEGRITY = {"index.html": "sha256-B7YNp5QOXHInfZya3CspnNvgj64Ho1BYWtA+MB/VVt4=", "index.js": "sha256-HlQ37hbTW/b4o7KOb3DzEO5doSrKsyIqBujCI8thdXw=", "index.offline.html": "sha256-sKXUQ+ePWHF62seAuskcFDG/o7gBxB9HB9UH+1rS5H8=", "index.icon.png": "sha256-EsHb18JcbE8wnC6azTpS0SMC0cuHrBrsgRYdv+6s0So=", "index.apple-touch-icon.png": "sha256-CZ+NFnAfsn9dI5qaHrTs0jnTqH4gcTBt4RSVg/CLBQM=", "index.audio.worklet.js": "sha256-W0dqnJzmQsDuQlZDbRvDHZw4+GisoPmo4qV8GNLewqM=", "index.audio.position.worklet.js": "sha256-vjOYW8cWDWv5ZG8lnNhrJZzWewLMspfuXET4rIQye8g=", "index.wasm": "sha256-9gkPBV4WdlvO9dw6Ax9oq0DBUdnn8FQdnX62HpLcUFE=", "index.pck": "sha256-hfvhKcUSv64kL4DGQlgzP1cg1XZAgp/uXMMzz48p/sk="};
 
 self.addEventListener('install', (event) => {
-	event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(CACHED_FILES)));
+	event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll((self.registration.active ? FULL_CACHE : CACHED_FILES).map(file => new Request(file, {cache: 'no-cache', integrity: INTEGRITY[file]})))));
 });
 
 self.addEventListener('activate', (event) => {
 	event.waitUntil(caches.keys().then(
 		function (keys) {
 			// Remove old caches.
-			return Promise.all(keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key)));
+			return Promise.all(keys.slice(0, Math.max(0, keys.indexOf(CACHE_NAME))).filter((key) => key.startsWith(CACHE_PREFIX)).map((key) => caches.delete(key)));
 		}
 	).then(function () {
 		// Enable navigation preload if available.
@@ -72,14 +73,20 @@ async function fetchAndCache(event, cache, isCacheable) {
 	let response = await event.preloadResponse;
 	if (response == null) {
 		// Or, go over network.
-		response = await self.fetch(event.request);
+		if (isCacheable) {
+			const file = event.request.url.slice(self.registration.scope.length);
+			const options = {cache: 'no-cache', integrity: INTEGRITY[file]};
+			response = await self.fetch(event.request, options).catch(() => new Response(null, {status: 503}));
+		} else {
+			response = await self.fetch(event.request);
+		}
 	}
 
 	if (ENSURE_CROSSORIGIN_ISOLATION_HEADERS) {
 		response = ensureCrossOriginIsolationHeaders(response);
 	}
 
-	if (isCacheable) {
+	if (isCacheable && response.status === 200) {
 		// And update the cache
 		cache.put(event.request, response.clone());
 	}
@@ -96,15 +103,14 @@ self.addEventListener(
 	(event) => {
 		const isNavigate = event.request.mode === 'navigate';
 		const url = event.request.url || '';
-		const referrer = event.request.referrer || '';
-		const base = referrer.slice(0, referrer.lastIndexOf('/') + 1);
-		const local = url.startsWith(base) ? url.replace(base, '') : '';
-		const isCacheable = FULL_CACHE.some((v) => v === local) || (base === referrer && base.endsWith(CACHED_FILES[0]));
+		const base = self.registration.scope;
+		const isCacheable = url.startsWith(base) && FULL_CACHE.includes(url.slice(base.length));
+		const isLaunch = isNavigate && [base, base + 'index.html'].includes(url.split('?')[0]);
 		if (isNavigate || isCacheable) {
 			event.respondWith((async () => {
 				// Try to use cache first
 				const cache = await caches.open(CACHE_NAME);
-				if (isNavigate) {
+				if (isNavigate && !isLaunch) {
 					// Check if we have full cache during HTML page request.
 					/** @type {Response[]} */
 					const fullCache = await Promise.all(FULL_CACHE.map((name) => cache.match(name)));
@@ -121,7 +127,7 @@ self.addEventListener(
 						}
 					}
 				}
-				let cached = await cache.match(event.request);
+				let cached = await cache.match(isLaunch ? 'index.html' : event.request);
 				if (cached != null) {
 					if (ENSURE_CROSSORIGIN_ISOLATION_HEADERS) {
 						cached = ensureCrossOriginIsolationHeaders(cached);
@@ -154,7 +160,7 @@ self.addEventListener('message', (event) => {
 		if (!client) {
 			return; // Not a valid client.
 		}
-		if (msg === 'claim') {
+		if (msg === 'claim-ready') {
 			self.skipWaiting().then(() => self.clients.claim());
 		} else if (msg === 'clear') {
 			caches.delete(CACHE_NAME);

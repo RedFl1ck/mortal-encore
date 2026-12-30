@@ -12,12 +12,15 @@
 	<style>
 		body { margin: 0; overflow: hidden; background: #0e131a; color: #f1d88c; touch-action: none; }
 		canvas { display: block; outline: none; }
-		main { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center;
-			gap: 1rem; padding: 1.5rem; text-align: center; font: 16px/1.5 system-ui, sans-serif; }
-		img { width: min(28vw, 120px); image-rendering: pixelated; }
+		main { position: fixed; inset: 0; display: grid; align-content: safe center; justify-items: center;
+			overflow: auto; touch-action: pan-y; gap: 1rem; padding: 1.5rem; text-align: center;
+			font: 16px/1.5 system-ui, sans-serif; }
+		img { width: min(28vw, 24vh, 120px); image-rendering: pixelated; }
 		h1 { margin: 0; font: bold 1.55rem Georgia, serif; letter-spacing: .07em; }
 		progress { accent-color: #f1d88c; width: min(60vw, 260px); height: .7rem; }
-		output { color: #e0e0da; max-width: 30em; }
+		output { color: #e0e0da; max-width: 30em; overflow-wrap: anywhere; }
+		button { padding: .65rem 1.5rem; background: #f1d88c; color: #0e131a;
+			border: none; font: inherit; cursor: pointer; }
 	</style>
 </head>
 <body>
@@ -27,6 +30,7 @@
 		<h1>Mortal Encore</h1>
 		<progress id="progress" max="1" aria-labelledby="message"></progress>
 		<output id="message"></output>
+		<button id="retry" type="button" hidden></button>
 		<noscript>Enable JavaScript to play. Включите JavaScript для запуска игры.</noscript>
 	</main>
 	<script src="index.js"></script>
@@ -35,7 +39,7 @@
 		document.documentElement.lang = russian ? "ru" : "en";
 		const message = document.getElementById("message");
 		const progress = document.getElementById("progress");
-		message.textContent = russian ? "Загрузка игры…" : "Loading game…";
+		message.textContent = russian ? "Проверка обновлений…" : "Checking for updates…";
 
 		// current и total — загруженный и ожидаемый объём в байтах.
 		function showProgress(current, total) {
@@ -44,30 +48,114 @@
 			}
 		}
 
+		// Ждёт завершения операции worker в task не дольше timeoutMs миллисекунд.
+		function waitForWorker(task, timeoutMs = 5000) {
+			let timer;
+			const timeout = new Promise((resolve, reject) => {
+				timer = setTimeout(() => reject(new Error(russian
+					? "Браузер не успел подготовить офлайн-версию."
+					: "The browser timed out preparing the offline version.")), timeoutMs);
+			});
+			return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
+		}
+
+		// Ждёт установки для registration. При отказе браузера workers.ready так и не завершится.
+		async function waitForInstall(registration) {
+			const installing = registration.installing;
+			if (installing?.state === "installing") {
+				await new Promise(resolve => installing.addEventListener("statechange", resolve, {once: true}));
+			}
+			if (!registration.active && !registration.waiting && (!installing || installing.state === "redundant")) {
+				throw new Error(russian
+					? "Браузеру не удалось проверить и сохранить стартовые файлы игры."
+					: "The browser could not verify and save the game's startup files.");
+			}
+		}
+
+		// Проверяет выпуск для registration. Сам update() заканчивается до заполнения кеша.
+		async function checkUpdate(registration) {
+			if (!registration.installing) {
+				await registration.update();
+			}
+			await waitForInstall(registration);
+		}
+
+		// Готовит кеш и изоляцию потоков для engine. Перезапускает только эту вкладку и только один раз.
+		async function needsReload(engine) {
+			if (location.hash === "#ready") {
+				history.replaceState(null, "", "index.html");
+				return false;
+			}
+			const workers = navigator.serviceWorker;
+			const previous = workers?.controller;
+			if (!previous) {
+				if (!workers || window.crossOriginIsolated) {
+					return false;
+				}
+				const setup = engine.installServiceWorker().then(waitForInstall).then(() => workers.ready);
+				await waitForWorker(setup, 15000);
+				return true;
+			}
+			// Повторная проверка может зависнуть, когда прошлое обновление уже готово.
+			const registration = await workers.getRegistration();
+			if (registration) {
+				await waitForWorker(checkUpdate(registration)).catch(() => null);
+			}
+			const waiting = registration?.waiting;
+			if (waiting) {
+				const changed = new Promise(resolve => {
+					workers.addEventListener("controllerchange", resolve, {once: true});
+				});
+				// Загрузчики до 0.9.66 не сохраняли весь выпуск при установке и пропустят команду.
+				waiting.postMessage("claim-ready");
+				await waitForWorker(changed).catch(() => null);
+			}
+			return !window.crossOriginIsolated || previous !== workers.controller;
+		}
+
 		// На Pages только активный service worker добавляет заголовки изоляции для потоков.
 		async function startGame() {
-			const engine = new Engine({"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":27893912,"index.wasm":38820072},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"});
-			if (!window.crossOriginIsolated && "serviceWorker" in navigator && !navigator.serviceWorker.controller) {
-				await engine.installServiceWorker();
-				await navigator.serviceWorker.ready;
-				location.replace("index.html");
+			if (typeof Engine === "undefined") {
+				throw new Error(russian ? "Недоступен файл движка index.js." : "The engine file index.js is unavailable.");
+			}
+			const engine = new Engine({"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":28058632,"index.wasm":38820072},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":"index.service.worker.js"});
+			if (await needsReload(engine)) {
+				history.replaceState(null, "", "index.html#ready");
+				location.reload();
 				return;
 			}
 			const missing = Engine.getMissingFeatures({threads: true});
 			if (missing.length) {
-				throw new Error(missing.join(", "));
+				const features = missing.map(detail => detail.split(" - ")[0]).join(", ");
+				throw new Error(russian
+					? "Браузер не предоставил " + features + ". Откройте игру в отдельной вкладке."
+					: "This tab lacks " + features + ". Open the game in its own browser tab.");
 			}
-			await engine.startGame({onProgress: showProgress});
-			document.getElementById("status").remove();
+			message.textContent = russian ? "Загрузка игры…" : "Loading game…";
+			// В Godot 4.7.2 событие event сообщает о сбоях потока и WASM в обход Promise startGame.
+			const showLoadError = event => showFailure(event.reason);
+			window.addEventListener("unhandledrejection", showLoadError, {once: true});
+			try {
+				await engine.startGame({onProgress: showProgress});
+				document.getElementById("status").remove();
+			} finally {
+				window.removeEventListener("unhandledrejection", showLoadError);
+			}
 		}
 
-		// Показывает способ повторить запуск, сохраняя причину error в консоли браузера.
+		// Показывает причину сбоя error и даёт перезапустить загрузку с проверкой обновлений.
 		function showFailure(error) {
 			console.error(error);
 			progress.hidden = true;
-			message.textContent = russian
-				? "Игра не загрузилась. Проверьте подключение и откройте игру в отдельной вкладке браузера с поддержкой WebGL 2 и потоков."
-				: "Could not load the game. Check your connection and open the game in its own tab in a browser with WebGL 2 and thread support.";
+			let reason = String(error?.message || error);
+			if (russian) {
+				reason = reason.replace(/^Failed loading file '([^']+)'$/, "Не удалось загрузить файл $1.");
+			}
+			message.textContent = (russian ? "Игра не загрузилась. " : "Could not load the game. ") + reason;
+			const retry = document.getElementById("retry");
+			retry.textContent = russian ? "Повторить" : "Retry";
+			retry.onclick = () => location.reload();
+			retry.hidden = false;
 		}
 
 		startGame().catch(showFailure);
